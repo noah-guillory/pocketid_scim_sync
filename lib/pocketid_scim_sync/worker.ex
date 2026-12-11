@@ -48,13 +48,26 @@ defmodule PocketidScimSync.Worker do
 
   # --- API Fetchers ---
 
-  defp fetch_pocket_id_users(config) do
-    url = "#{config.pocket_id_url}/api/users"
-    headers = ["X-API-KEY": config.pocket_id_admin_key]
+  # Pocket ID v3 serves the user list under /api/admin and pages it (20 by
+  # default, at most 100). Every page must be read: users missing from the
+  # result are deleted from AWS.
+  @page_size 100
 
-    case Req.get(url, headers: headers) do
-      {:ok, %{status: 200, body: %{"data" => users}}} ->
-        {:ok, users}
+  defp fetch_pocket_id_users(config), do: fetch_pocket_id_users(config, 1, [])
+
+  defp fetch_pocket_id_users(config, page, acc) do
+    url = "#{config.pocket_id_url}/api/admin/users"
+    headers = ["X-API-KEY": config.pocket_id_admin_key]
+    params = ["pagination[page]": page, "pagination[limit]": @page_size]
+
+    case Req.get(url, headers: headers, params: params) do
+      {:ok, %{status: 200, body: %{"data" => users, "pagination" => %{"totalPages" => total}}}} ->
+        acc = acc ++ users
+
+        if page < total,
+          do: fetch_pocket_id_users(config, page + 1, acc),
+          # v3 users may have no email; they cannot be provisioned.
+          else: {:ok, Enum.filter(acc, &is_binary(&1["email"]))}
 
       {:ok, %{status: status, body: body}} ->
         Logger.error("PocketID error #{status}: #{inspect(body)}")
